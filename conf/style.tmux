@@ -86,6 +86,6 @@ set -g @ui_badge_zoom "#{?window_zoomed_flag, #[fg=#{@thm_purple}#,bold]#{E:@ui_
 set -g status-left    "#[fg=#{E:@ui_bar_color}]▊#[fg=#{@thm_fg_bright},bold] #S#[default]#{E:@ui_badge_sync}#{E:@ui_badge_env}#{E:@ui_badge_mode}#{E:@ui_badge_zoom} "
 
 set -g @ui_badge_ssh   "#{?#{==:#{pane_current_command},ssh},#[fg=#{@thm_cyan}]#{E:@ui_ico_ssh}SSH#[default]  ,}"
-set -g @ui_badge_ka    "#{?#{==:#{@keepalive_state},active},#[fg=#{@thm_green}]#{E:@ui_ico_ka_on}KA#[default]  ,#{?#{==:#{@keepalive_state},paused},#[fg=#{@thm_orange}]#{E:@ui_ico_ka_pause}KA#[default]  ,}}"
+set -g @ui_badge_ka    "#{?#{@keepalive_state},#{?#{==:#{@keepalive_health},disc},#[fg=#{@thm_prod_fg}#,bg=#{@thm_prod}#,bold] KA #{@keepalive_detail} #[default]  ,#{?#{==:#{@keepalive_health},paused},#[fg=#{@thm_orange}]#{E:@ui_ico_ka_pause}KA#[default]  ,#{?#{==:#{@keepalive_health},partial_paused},#[fg=#{@thm_orange}]#{E:@ui_ico_ka_pause}KA #{@keepalive_detail}#[default]  ,#{?#{==:#{@keepalive_health},no_ssh},#[fg=#{@thm_subtext}]#{E:@ui_ico_ka_on}KA #{@keepalive_detail}#[default]  ,#{?#{==:#{@keepalive_health},active},#[fg=#{@thm_green}]#{E:@ui_ico_ka_on}KA#[default]  ,}}}}},}"
 set -g @ui_badge_panes "#{?#{e|>:#{window_panes},1},#[fg=#{@thm_muted}]#{window_panes}p#[default]  ,}"
 set -g status-right    "#{E:@ui_badge_ssh}#{E:@ui_badge_ka}#{E:@ui_badge_panes}#[fg=#{@thm_subtext}]%H:%M #[default]"

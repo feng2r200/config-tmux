@@ -3,15 +3,21 @@
 
 from __future__ import annotations
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
+import fcntl
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -39,6 +45,8 @@ TMUX_FALLBACK_PATHS: tuple[str, ...] = (
 DEFAULT_CONTROL_PATH: Path = Path(__file__).resolve().with_name(
     "tmux_keepalive_control.json"
 )
+DEFAULT_STATE_DIR_NAME: tuple[str, str] = ("tmux", "keepalive")
+MAX_LOG_BYTES: int = 2 * 1024 * 1024
 
 PaneStatus = Literal["idle_remote", "busy", "disconnected", "error"]
 PaneAction = Literal[
@@ -160,6 +168,8 @@ class LoopState:
     missing_panes: set[str] = field(default_factory=set)
     last_list_error: str = ""
     last_global_ui_state: str | None = None
+    last_global_ui_health: str | None = None
+    last_global_ui_detail: str | None = None
     pane_ui_states: dict[str, str] = field(default_factory=dict)
 
 
@@ -180,6 +190,155 @@ def resolve_tmux_bin() -> str:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return "tmux"
+
+
+def resolve_state_dir(state_dir: Path | None = None) -> Path:
+    """Resolve the XDG state directory for daemon lock and log files."""
+    if state_dir is not None:
+        return state_dir.expanduser()
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        return Path(xdg_state).expanduser().joinpath(*DEFAULT_STATE_DIR_NAME)
+    return Path.home().joinpath(".local", "state", *DEFAULT_STATE_DIR_NAME)
+
+
+def _control_key(control_path: Path) -> str:
+    """Return empty key for the default control file, else a short SHA-256 hash."""
+    resolved = control_path.expanduser().resolve(strict=False)
+    default_resolved = DEFAULT_CONTROL_PATH.resolve(strict=False)
+    if resolved == default_resolved:
+        return ""
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
+
+
+def lock_path_for_control(
+    control_path: Path, state_dir: Path | None = None
+) -> Path:
+    """Return the singleton flock path corresponding to control_path."""
+    base_dir = resolve_state_dir(state_dir)
+    key = _control_key(control_path)
+    filename = f"daemon-{key}.lock" if key else "daemon.lock"
+    return base_dir / filename
+
+
+def log_path_for_control(
+    control_path: Path, state_dir: Path | None = None
+) -> Path:
+    """Return the daemon log path corresponding to control_path."""
+    base_dir = resolve_state_dir(state_dir)
+    key = _control_key(control_path)
+    filename = f"daemon-{key}.log" if key else "daemon.log"
+    return base_dir / filename
+
+
+def read_lock_metadata(lock_path: Path) -> dict[str, object]:
+    """Best-effort parse JSON metadata from a daemon lock file."""
+    try:
+        raw = lock_path.read_text(encoding="utf-8")
+        data: object = json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def acquire_daemon_lock(
+    lock_path: Path, control_path: Path
+) -> tuple[int | None, dict[str, object]]:
+    """Acquire an exclusive non-blocking flock and record owner metadata.
+
+    Returns:
+        Tuple `(fd, existing_metadata)`. When already held, `fd` is `None`.
+    """
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(lock_path.parent, 0o700)
+    except OSError:
+        pass
+
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            raw_bytes = os.read(fd, 65536)
+            parsed: object = json.loads(raw_bytes.decode("utf-8"))
+            owner = parsed if isinstance(parsed, dict) else {}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            owner = {}
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None, owner
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+    meta = {
+        "pid": os.getpid(),
+        "control": str(control_path.expanduser().resolve(strict=False)),
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    payload = (json.dumps(meta, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, payload)
+        os.fsync(fd)
+    except OSError:
+        pass
+    return fd, {}
+
+
+def release_daemon_lock(fd: int | None) -> None:
+    """Release and close a held daemon flock descriptor."""
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def truncate_stdout_if_oversized(max_bytes: int = MAX_LOG_BYTES) -> bool:
+    """Truncate regular-file stdout when it reaches max_bytes to prevent log growth."""
+    try:
+        fd = sys.stdout.fileno()
+        st = os.fstat(fd)
+    except (AttributeError, OSError, io.UnsupportedOperation):
+        return False
+
+    if not stat.S_ISREG(st.st_mode) or st.st_size < max_bytes:
+        return False
+
+    try:
+        sys.stdout.flush()
+    except OSError:
+        pass
+    try:
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+    try:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError:
+        return False
+
+    print(
+        f"[{format_ts()}] log cleared (exceeded {max_bytes} bytes)",
+        flush=True,
+    )
+    return True
 
 
 def _normalize_session_spec(spec: str) -> str:
@@ -788,6 +947,50 @@ def _sync_global_ui_state(
         state.last_global_ui_state = ui_state
 
 
+def _sync_global_health_ui(
+    tmux_bin: str,
+    state: LoopState,
+    health: str | None,
+    detail: str | None,
+) -> None:
+    """Push or clear global `@keepalive_detail` and `@keepalive_health` on change."""
+    if state.last_global_ui_detail != detail:
+        if detail is None:
+            if _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_detail"]):
+                state.last_global_ui_detail = None
+        elif _set_tmux_option(tmux_bin, ["-g", "@keepalive_detail", detail]):
+            state.last_global_ui_detail = detail
+
+    if state.last_global_ui_health != health:
+        if health is None:
+            if _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_health"]):
+                state.last_global_ui_health = None
+        elif _set_tmux_option(tmux_bin, ["-g", "@keepalive_health", health]):
+            state.last_global_ui_health = health
+
+
+def _summarize_global_health(
+    *,
+    total_panes: int,
+    ssh_count: int,
+    paused_count: int,
+    disc_count: int,
+    require_ssh_cmd: bool,
+) -> tuple[str | None, str | None]:
+    """Summarize discovered target panes into global `(health, detail)` tokens."""
+    if total_panes == 0:
+        return None, None
+    if paused_count == total_panes:
+        return "partial_paused", f"{paused_count}p"
+    if require_ssh_cmd and ssh_count == 0:
+        return "no_ssh", "0"
+    if disc_count > 0:
+        return "disc", f"{disc_count}↓"
+    if paused_count > 0:
+        return "partial_paused", f"{paused_count}p"
+    return "active", None
+
+
 def _sync_pane_ui_state(
     tmux_bin: str, state: LoopState, pane_id: str, ui_state: str | None
 ) -> None:
@@ -807,9 +1010,13 @@ def _sync_pane_ui_state(
 def _clear_all_ui_states(tmux_bin: str, state: LoopState) -> None:
     """Best-effort cleanup of global and tracked per-pane keepalive UI options."""
     _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_state"])
+    _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_health"])
+    _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_detail"])
     for pane_id in list(state.pane_ui_states):
         _unset_tmux_option(tmux_bin, ["-pu", "-t", pane_id, "@keepalive_pane"])
     state.last_global_ui_state = None
+    state.last_global_ui_health = None
+    state.last_global_ui_detail = None
     state.pane_ui_states.clear()
 
 
@@ -828,6 +1035,18 @@ def _execute_tick(
             _sync_global_ui_state(tmux_bin, loop_state, "paused")
             for pane_id in list(loop_state.pane_ui_states):
                 _sync_pane_ui_state(tmux_bin, loop_state, pane_id, None)
+            all_panes, list_err = list_all_panes()
+            if not list_err:
+                selected, *_ = select_target_panes(
+                    all_panes=all_panes,
+                    sessions=cfg.sessions,
+                    windows=cfg.windows,
+                    explicit_panes=cfg.panes,
+                )
+                if selected:
+                    _sync_global_health_ui(tmux_bin, loop_state, "paused", None)
+                else:
+                    _sync_global_health_ui(tmux_bin, loop_state, None, None)
         if log_paused_tick:
             print(f"[{format_ts()}] PAUSED (skipping keepalive)", flush=True)
         return
@@ -900,7 +1119,16 @@ def _execute_tick(
             else:
                 loop_state.pane_ui_states.pop(removed_id, None)
 
+    if not selected and update_ui:
+        _sync_global_health_ui(tmux_bin, loop_state, None, None)
+
+    ssh_count = 0
+    paused_count = 0
+    disc_count = 0
+
     for target in selected:
+        if not require_ssh_cmd or target.current_cmd.strip() == "ssh":
+            ssh_count += 1
         state = loop_state.pane_states.setdefault(
             target.pane_id, PaneRuntimeState()
         )
@@ -913,6 +1141,7 @@ def _execute_tick(
             target.pane_id,
             session=target.session,
         ):
+            paused_count += 1
             if update_ui:
                 _sync_pane_ui_state(
                     tmux_bin, loop_state, target.pane_id, "paused"
@@ -963,6 +1192,7 @@ def _execute_tick(
                 )
                 state.last_logged_action = "error"
         elif action == "disconnected":
+            disc_count += 1
             if update_ui:
                 _sync_pane_ui_state(
                     tmux_bin, loop_state, target.pane_id, "disc"
@@ -1014,11 +1244,23 @@ def _execute_tick(
             )
             state.last_logged_action = "error"
 
+    if update_ui and selected:
+        health, detail = _summarize_global_health(
+            total_panes=len(selected),
+            ssh_count=ssh_count,
+            paused_count=paused_count,
+            disc_count=disc_count,
+            require_ssh_cmd=require_ssh_cmd,
+        )
+        _sync_global_health_ui(tmux_bin, loop_state, health, detail)
+
 
 def run_daemon(
     control_path: Path,
     once: bool = False,
     require_ssh_cmd: bool = True,
+    state_dir: Path | None = None,
+    use_lock: bool = True,
 ) -> int:
     """Run the keepalive control loop until interrupted or after one tick.
 
@@ -1026,10 +1268,25 @@ def run_daemon(
         control_path: Path to `tmux_keepalive_control.json`.
         once: If True, execute a single tick and return immediately.
         require_ssh_cmd: Whether `pane_current_command` must equal `"ssh"`.
+        state_dir: Optional directory for daemon lock and log files.
+        use_lock: Whether to enforce singleton locking for continuous runs.
 
     Returns:
-        Process exit code (`0` on clean exit).
+        Process exit code (`0` on clean exit, `2` if already running).
     """
+    lock_fd: int | None = None
+    if not once and use_lock:
+        lock_path = lock_path_for_control(control_path, state_dir=state_dir)
+        lock_fd, owner = acquire_daemon_lock(lock_path, control_path)
+        if lock_fd is None:
+            owner_pid = owner.get("pid", "unknown")
+            print(
+                f"[{format_ts()}] ERROR: keepalive daemon already running "
+                f"(pid={owner_pid}, lock={lock_path})",
+                flush=True,
+            )
+            return 2
+
     stop_event = threading.Event()
 
     def _handle_signal(signum: int, _frame: FrameType | None) -> None:
@@ -1091,6 +1348,7 @@ def run_daemon(
                     if cfg.paused:
                         print(f"[{format_ts()}] PAUSED (all panes)", flush=True)
                         paused_notice_logged = False
+                        next_check_at = 0.0
                     else:
                         print(f"[{format_ts()}] RESUMED", flush=True)
                         paused_notice_logged = False
@@ -1143,6 +1401,7 @@ def run_daemon(
             now_mono = time.monotonic()
             if now_mono >= next_check_at:
                 next_check_at = now_mono + float(max(5, cfg.check_interval_sec))
+                truncate_stdout_if_oversized()
                 _execute_tick(
                     cfg=cfg,
                     loop_state=loop_state,
@@ -1157,6 +1416,7 @@ def run_daemon(
             stop_event.wait(POLL_STEP_SEC)
     finally:
         _clear_all_ui_states(tmux_bin, loop_state)
+        release_daemon_lock(lock_fd)
 
     print(f"[{format_ts()}] keepalive daemon exited", flush=True)
     return 0
@@ -1172,6 +1432,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CONTROL_PATH,
         type=Path,
         help="Path to tmux_keepalive_control.json (default: sibling of this script)",
+    )
+    parser.add_argument(
+        "--state-dir",
+        default=None,
+        type=Path,
+        help="Directory for daemon lock/log state (default: XDG_STATE_HOME/tmux/keepalive)",
     )
     parser.add_argument(
         "--once",
@@ -1191,12 +1457,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     control_path: Path = args.control
+    state_dir: Path | None = args.state_dir
     once: bool = bool(args.once)
     require_ssh_cmd: bool = not bool(args.no_require_ssh)
     return run_daemon(
         control_path=control_path,
         once=once,
         require_ssh_cmd=require_ssh_cmd,
+        state_dir=state_dir,
     )
 
 
