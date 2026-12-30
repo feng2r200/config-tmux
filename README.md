@@ -99,3 +99,17 @@ python3 -u keepalive/tmux_keepalive_daemon.py
 python3 -u keepalive/tmux_keepalive_daemon.py --once
 ```
 
+### 远端发送硬门禁（`tmux-safe-send`）
+
+- `keepalive/tmux_safe_send.py`（建议软链到 `~/.local/bin/tmux-safe-send`）：复用 `tmux_keepalive_daemon.py` 的提示符/断线正则，在发送命令前按不可变 `pane_id` 加 `flock` 并发锁并执行 Fail-Closed 校验，防止并发会话把命令盲发进本机 `zsh`、堡垒机密码框或错误主机。
+- 校验顺序：`pane_in_mode==0 && pane_dead==0` → `pane_current_command==ssh` → 末行命中远端提示符（若未命中则检查末 6 行认证/断线标记，默认拒绝 `busy` 状态）→ 可选 `--expect-host` 校验 → 使用 `send-keys -l --` 字面发送（永不在失败时自动发送 `C-c`）。
+- 退出码：`0=通过/已发送`、`1=参数/载荷/tmux错误`、`2=非ssh`、`3=认证/断线态`、`4=busy`、`5=主机不匹配`、`6=并发锁超时`、`7=copy-mode/dead`。
+
+```bash
+# 仅只读核验状态与目标主机
+tmux-safe-send -t deploy:2.1 --check-only --expect-host app-test-01 --json
+
+# 安全发送命令（或通过 --stdin 传入多行/含特殊字符命令）
+tmux-safe-send -t deploy:2.1 --expect-host app-test-01 -- 'ls -la'
+```
+
