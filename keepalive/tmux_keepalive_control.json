@@ -1,0 +1,14 @@
+{
+  "paused": false,
+  "paused_sessions": [],
+  "paused_windows": [],
+  "paused_panes": [],
+  "sessions": ["deploy"],
+  "windows": [],
+  "panes": [],
+  "check_interval_sec": 30,
+  "idle_threshold_sec": 180,
+  "interval_sec": 180,
+  "pane_intervals": {},
+  "pane_idle_thresholds": {}
+}

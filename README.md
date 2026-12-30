@@ -75,3 +75,27 @@
 - `C-h/j/k/l`：在 copy-mode 里也能切换 pane
 - `M-h/j/k/l`：在 copy-mode 里微调 pane 大小
 
+## SSH 保活守护（keepalive）
+
+- `keepalive/tmux_keepalive_daemon.py`：守护脚本
+- `keepalive/tmux_keepalive_control.json`：热重载控制配置
+
+机制：通过 `tmux list-panes -a` 按配置动态发现目标 pane（以不可变 `pane_id` 追踪，支持窗口/pane 动态增删与重排）；仅在前景命令为 `ssh`、处于远端空闲提示符且屏幕 SHA-256 在 `idle_threshold_sec` 内无变化时发送静默 `tmux send-keys C-e`，避免干扰正在输入或输出中的终端。
+
+常用配置字段（支持运行中热重载）：
+
+- `sessions` / `windows` / `panes`：精确匹配的目标范围（如 `sessions: ["deploy"]` 覆盖该会话下所有窗口与 pane）
+- `paused` / `paused_sessions` / `paused_windows` / `paused_panes`：全局、会话、窗口或 pane 级暂停开关
+- `check_interval_sec` / `idle_threshold_sec` / `interval_sec`：巡检周期、空闲判定阈值、发送冷却间隔（秒）
+- `pane_intervals` / `pane_idle_thresholds`：按 `pane_label > pane_id > window > session` 覆盖间隔或阈值
+
+运行方式：
+
+```bash
+# 持续运行（默认读取同目录 tmux_keepalive_control.json）
+python3 -u keepalive/tmux_keepalive_daemon.py
+
+# 单次巡检
+python3 -u keepalive/tmux_keepalive_daemon.py --once
+```
+

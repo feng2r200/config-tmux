@@ -1,2 +1,4 @@
 /plugins
 .local_history
+__pycache__/
+*.pyc
