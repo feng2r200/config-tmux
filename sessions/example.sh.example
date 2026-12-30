@@ -1,0 +1,55 @@
+# Declarative tmux workspace recipe example
+# 声明式 tmux 工作空间模板示例
+#
+# Usage:
+#   - Shared (tracked in git):   ~/.config/tmux/sessions/<name>.sh
+#   - Private (gitignored):      ~/.config/tmux/sessions/local/<name>.sh  (takes precedence)
+#
+# Use `tmux_cmd` instead of raw `tmux` so optional TMUX_SOCKET isolation works seamlessly.
+
+workspace_create() {
+  local session="${1:?missing session name}"
+  local root_dir="$HOME"
+
+  # Window 1: editor
+  tmux_cmd new-session -d -s "${session}" -n "editor" -c "${root_dir}"
+  # Window 2: shell
+  tmux_cmd new-window -d -t "=${session}:" -n "shell" -c "${root_dir}"
+  # Select default starting window
+  tmux_cmd select-window -t "=${session}:=editor"
+}
+
+workspace_apply_style() {
+  local session="${1:?missing session name}"
+  local win_id win_name
+
+  while IFS=$'\t' read -r win_id win_name; do
+    [[ -n "${win_id}" ]] || continue
+    case "${win_name}" in
+      prod|prod-*)
+        tmux_cmd set-window-option -t "${win_id}" automatic-rename off
+        tmux_cmd set-window-option -t "${win_id}" allow-rename off
+        tmux_cmd set-window-option -t "${win_id}" @workspace_env "prod"
+        tmux_cmd set-window-option -t "${win_id}" window-status-style "fg=colour203,bg=colour52"
+        tmux_cmd set-window-option -t "${win_id}" window-status-current-style "fg=white,bg=colour160,bold"
+        tmux_cmd set-window-option -t "${win_id}" pane-border-style "fg=colour88"
+        tmux_cmd set-window-option -t "${win_id}" pane-active-border-style "fg=colour196"
+        tmux_cmd set-window-option -t "${win_id}" pane-border-status top
+        tmux_cmd set-window-option -t "${win_id}" pane-border-format \
+          " #{?pane_active,#[fg=white,bg=colour160,bold],#[fg=colour203,bg=colour52]} PROD #[default] #[fg=colour217]P#P#[default] #{pane_title} #[fg=colour245](#{pane_current_command}) "
+        ;;
+      test|test-*)
+        tmux_cmd set-window-option -t "${win_id}" automatic-rename off
+        tmux_cmd set-window-option -t "${win_id}" allow-rename off
+        tmux_cmd set-window-option -t "${win_id}" @workspace_env "test"
+        tmux_cmd set-window-option -t "${win_id}" window-status-style "fg=colour115,bg=colour23"
+        tmux_cmd set-window-option -t "${win_id}" window-status-current-style "fg=colour232,bg=colour43,bold"
+        tmux_cmd set-window-option -t "${win_id}" pane-border-style "fg=colour23"
+        tmux_cmd set-window-option -t "${win_id}" pane-active-border-style "fg=colour43"
+        tmux_cmd set-window-option -t "${win_id}" pane-border-status top
+        tmux_cmd set-window-option -t "${win_id}" pane-border-format \
+          " #{?pane_active,#[fg=colour232,bg=colour43,bold],#[fg=colour115,bg=colour23]} TEST #[default] #[fg=colour158]P#P#[default] #{pane_title} #[fg=colour245](#{pane_current_command}) "
+        ;;
+    esac
+  done < <(tmux_cmd list-windows -t "=${session}" -F "#{window_id}"$'\t'"#{window_name}" 2>/dev/null || true)
+}

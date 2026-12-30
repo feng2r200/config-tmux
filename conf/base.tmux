@@ -75,14 +75,14 @@ set -g @resurrect-capture-pane-contents 'on'
 set -g @resurrect-strategy-nvim 'session'
 set -g @resurrect-strategy-vim 'session'
 
-# 自动重启的常用进程
+# 自动重启的常用进程（不含 ssh，避免重启恢复时自动重放连接）
 set -g @resurrect-processes '\
   nvim vim \
   lazygit \
   btop htop ncdu \
   python node go cargo \
   opencode codex \
-  ssh psql mysql \
+  psql mysql \
 '
 
 # 额外保存选项
@@ -93,6 +93,9 @@ set -g @resurrect-restore-shell-history 'on'
 set -g @resurrect-dir "$XDG_CACHE_HOME/tmux/resurrect"
 set -g @resurrect-save 'S'      # 大写 S 保存
 set -g @resurrect-restore 'R'   # 大写 R 恢复
+
+# resurrect 恢复完成后，为已存在的模板会话无损补挂视觉护栏
+set -g @resurrect-hook-post-restore-all '"${XDG_CONFIG_HOME:-$HOME/.config}/tmux/conf/scripts/session-manager.sh" restyle-all'
 
 
 # ==================== continuum 配置 ====================

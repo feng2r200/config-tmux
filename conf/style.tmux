@@ -6,6 +6,7 @@
 color_orange="colour166"
 color_purple="colour134"
 color_green="colour076"
+color_teal="colour43"
 color_blue="colour39"
 color_yellow="colour220"
 color_red="colour160"
@@ -37,10 +38,12 @@ set -g status-position bottom
 set -g status-left-length 80
 set -g status-right-length 120
 
+wg_is_sync="#{?pane_synchronized,#[fg=white#,bg=$color_red#,bold] SYNC #[default] ,}"
 wg_is_zoomed="#[fg=$color_dark,bg=$color_purple]#{?window_zoomed_flag,[Z],}#[default]"
+wg_session_badge="#{?#{==:#{@workspace_env},prod},#[fg=white#,bg=$color_red#,bold] #S #I:#W #[default],#{?#{==:#{@workspace_env},test},#[fg=$color_dark#,bg=$color_teal#,bold] #S #I:#W #[default],#[fg=colour250#,bg=colour238] #S #I:#W #[default]}}"
 
-# Left: Session + 当前窗口
-set -g status-left "$wg_is_zoomed #[fg=colour250,bg=colour238] #S #I:#W #[default]"
+# Left: SYNC 警示 + Zoom + Session/当前窗口
+set -g status-left "${wg_is_sync}${wg_is_zoomed} ${wg_session_badge}"
 
 # Right: Zoom + Key Table
 set -g status-right "$wg_is_zoomed #[fg=$color_dark,bg=$color_green]#{s/root//:client_key_table}#[default]"

@@ -50,7 +50,17 @@
 - `r`：重载配置（`source-file "$XDG_CONFIG_HOME/tmux/tmux.conf"`）
 - `c`：进入 `customize-mode -Z`
 
-状态栏会显示当前 key table（例如 `ACTION`）。
+状态栏会显示当前 key table（例如 `ACTION`）；当开启 `synchronize-panes`（`prefix A y`）时，左侧状态栏会显示红底 `SYNC` 警示。
+
+## 声明式工作空间（`sessions/`）
+
+- 通用加载器：`conf/scripts/session-manager.sh`（支持 `ensure` / `open` / `pick` / `candidates` / `restyle-all` / `list`）
+- 共享模板：`sessions/<name>.sh`（示例见 `sessions/example.sh.example`）
+- 私有模板：`sessions/local/<name>.sh`（已加入 `.gitignore`，优先级高于共享模板）
+- 约定：模板实现 `workspace_create <session>` 与可选的 `workspace_apply_style <session>`，内部通过 `tmux_cmd` 调用 tmux；当会话已存在时 `ensure`/`open` 绝不增删或重置已有窗口与 pane，仅在缺少 `@workspace_styled=1` 时幂等补挂样式。
+- `resurrect` 恢复联动：`@resurrect-hook-post-restore-all` 会在恢复完成后自动执行 `session-manager.sh restyle-all` 无损重挂样式；`@resurrect-processes` 默认不含 `ssh`，避免恢复时自动重放连接。
+- `status-left` 会按窗口选项 `@workspace_env`（如 `prod` 红 / `test` 青绿）动态着色，其余普通会话保持默认外观。
+- 配合 shell 函数 `tm [name]`：有参直接精确匹配打开/新建，无参通过 `fzf` 合并选择运行中会话与可用模板。
 
 ## Pane Picker（`prefix g`）
 

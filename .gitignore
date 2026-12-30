@@ -2,3 +2,5 @@
 .local_history
 __pycache__/
 *.pyc
+/sessions/local/
+/sessions/*.local.sh
