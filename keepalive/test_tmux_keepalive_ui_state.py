@@ -1,0 +1,551 @@
+"""Unit tests for tmux_keepalive_daemon UI state syncing and cleanup."""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import io
+import subprocess
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import tmux_keepalive_daemon as tkd
+
+
+def _cp(
+    stdout: str = "", stderr: str = "", returncode: int = 0
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+def _cfg(
+    *,
+    paused: bool = False,
+    paused_sessions: tuple[str, ...] = (),
+    paused_windows: tuple[str, ...] = (),
+    paused_panes: tuple[str, ...] = (),
+    sessions: tuple[str, ...] = ("deploy",),
+    windows: tuple[str, ...] = (),
+    panes: tuple[str, ...] = (),
+    check_interval_sec: int = 30,
+    idle_threshold_sec: int = 0,
+    interval_sec: int = 60,
+) -> tkd.ControlConfig:
+    return tkd.ControlConfig(
+        paused=paused,
+        paused_sessions=paused_sessions,
+        paused_windows=paused_windows,
+        paused_panes=paused_panes,
+        sessions=sessions,
+        windows=windows,
+        panes=panes,
+        check_interval_sec=check_interval_sec,
+        idle_threshold_sec=idle_threshold_sec,
+        interval_sec=interval_sec,
+        pane_intervals=(),
+        pane_idle_thresholds=(),
+    )
+
+
+def _pane(
+    pane_id: str = "%1",
+    label: str = "deploy:1.0",
+    session: str = "deploy",
+    window: str = "deploy:1",
+    current_cmd: str = "ssh",
+) -> tkd.TargetPane:
+    return tkd.TargetPane(
+        pane_id=pane_id,
+        label=label,
+        session=session,
+        window=window,
+        current_cmd=current_cmd,
+    )
+
+
+def _insp(
+    status: tkd.PaneStatus,
+    *,
+    detail: str = "remote_prompt",
+    screen_hash: str = "abc123def456",
+    last_line: str = "user@host:~$",
+) -> tkd.PaneInspection:
+    return tkd.PaneInspection(
+        status=status,
+        current_cmd="ssh" if status != "disconnected" else "zsh",
+        last_line=last_line,
+        detail=detail,
+        screen_hash=screen_hash,
+    )
+
+
+class UiOptionHelperTests(unittest.TestCase):
+    def test_global_ui_state_set_deduplicated_and_updated(self) -> None:
+        state = tkd.LoopState()
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return _cp()
+
+        with patch("tmux_keepalive_daemon.subprocess.run", side_effect=fake_run):
+            tkd._sync_global_ui_state("tmux", state, "active")
+            tkd._sync_global_ui_state("tmux", state, "active")
+            tkd._sync_global_ui_state("tmux", state, "paused")
+            tkd._sync_global_ui_state("tmux", state, "paused")
+            tkd._sync_global_ui_state("tmux", state, "active")
+
+        self.assertEqual(
+            calls,
+            [
+                ["tmux", "set-option", "-g", "@keepalive_state", "active"],
+                ["tmux", "set-option", "-g", "@keepalive_state", "paused"],
+                ["tmux", "set-option", "-g", "@keepalive_state", "active"],
+            ],
+        )
+        self.assertEqual(state.last_global_ui_state, "active")
+
+    def test_pane_ui_state_set_deduplicated_transition_and_unset(self) -> None:
+        state = tkd.LoopState()
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return _cp()
+
+        with patch("tmux_keepalive_daemon.subprocess.run", side_effect=fake_run):
+            # Clearing an unset pane should be a no-op.
+            tkd._sync_pane_ui_state("tmux", state, "%10", None)
+            # Set paused, deduplicate, transition to disc, deduplicate, recover to None, deduplicate.
+            tkd._sync_pane_ui_state("tmux", state, "%10", "paused")
+            tkd._sync_pane_ui_state("tmux", state, "%10", "paused")
+            tkd._sync_pane_ui_state("tmux", state, "%10", "disc")
+            tkd._sync_pane_ui_state("tmux", state, "%10", "disc")
+            tkd._sync_pane_ui_state("tmux", state, "%10", None)
+            tkd._sync_pane_ui_state("tmux", state, "%10", None)
+
+        self.assertEqual(
+            calls,
+            [
+                ["tmux", "set-option", "-p", "-t", "%10", "@keepalive_pane", "paused"],
+                ["tmux", "set-option", "-p", "-t", "%10", "@keepalive_pane", "disc"],
+                ["tmux", "set-option", "-pu", "-t", "%10", "@keepalive_pane"],
+            ],
+        )
+        self.assertEqual(state.pane_ui_states, {})
+
+    def test_clear_all_ui_states_unsets_global_and_all_tracked_panes(self) -> None:
+        state = tkd.LoopState(
+            last_global_ui_state="active",
+            pane_ui_states={"%1": "paused", "%2": "disc"},
+        )
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return _cp()
+
+        with patch("tmux_keepalive_daemon.subprocess.run", side_effect=fake_run):
+            tkd._clear_all_ui_states("tmux", state)
+
+        self.assertEqual(
+            calls,
+            [
+                ["tmux", "set-option", "-gu", "@keepalive_state"],
+                ["tmux", "set-option", "-pu", "-t", "%1", "@keepalive_pane"],
+                ["tmux", "set-option", "-pu", "-t", "%2", "@keepalive_pane"],
+            ],
+        )
+        self.assertIsNone(state.last_global_ui_state)
+        self.assertEqual(state.pane_ui_states, {})
+
+    def test_option_errors_are_non_fatal_and_do_not_corrupt_state(self) -> None:
+        state = tkd.LoopState()
+        out = io.StringIO()
+
+        with (
+            patch(
+                "tmux_keepalive_daemon.subprocess.run",
+                side_effect=OSError("tmux missing"),
+            ),
+            redirect_stdout(out),
+        ):
+            tkd._sync_global_ui_state("tmux", state, "active")
+            tkd._sync_pane_ui_state("tmux", state, "%5", "disc")
+
+        self.assertIsNone(state.last_global_ui_state)
+        self.assertEqual(state.pane_ui_states, {})
+        self.assertIn("WARN:", out.getvalue())
+
+        state.last_global_ui_state = "active"
+        state.pane_ui_states["%5"] = "disc"
+        out_timeout = io.StringIO()
+
+        with (
+            patch(
+                "tmux_keepalive_daemon.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd=["tmux"], timeout=2.0),
+            ),
+            redirect_stdout(out_timeout),
+        ):
+            tkd._sync_global_ui_state("tmux", state, "paused")
+            tkd._sync_pane_ui_state("tmux", state, "%5", None)
+
+        self.assertEqual(state.last_global_ui_state, "active")
+        self.assertEqual(state.pane_ui_states, {"%5": "disc"})
+        self.assertIn("WARN:", out_timeout.getvalue())
+
+        out_rc = io.StringIO()
+        with (
+            patch(
+                "tmux_keepalive_daemon.subprocess.run",
+                return_value=_cp(stderr="no server running", returncode=1),
+            ),
+            redirect_stdout(out_rc),
+        ):
+            ok = tkd._set_tmux_option("tmux", ["-g", "@keepalive_state", "paused"])
+        self.assertFalse(ok)
+        self.assertIn("no server running", out_rc.getvalue())
+
+    def test_timeout_passed_to_subprocess_run(self) -> None:
+        with patch(
+            "tmux_keepalive_daemon.subprocess.run", return_value=_cp()
+        ) as mock_run:
+            self.assertTrue(
+                tkd._set_tmux_option("tmux", ["-g", "@keepalive_state", "active"])
+            )
+            self.assertTrue(
+                tkd._unset_tmux_option("tmux", ["-gu", "@keepalive_state"])
+            )
+
+        self.assertEqual(mock_run.call_count, 2)
+        for call in mock_run.call_args_list:
+            self.assertEqual(call.kwargs.get("timeout"), 2.0)
+
+
+class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
+    def test_execute_tick_syncs_global_and_pane_states_and_recovers(self) -> None:
+        loop_state = tkd.LoopState()
+        p_paused = _pane(pane_id="%1", label="deploy:1.0")
+        p_disc = _pane(pane_id="%2", label="deploy:1.1", current_cmd="zsh")
+        p_ok = _pane(pane_id="%3", label="deploy:1.2")
+
+        insp_map = {
+            "%2": _insp("disconnected", detail="cmd=zsh", screen_hash="h2"),
+            "%3": _insp("idle_remote", detail="remote_prompt", screen_hash="h3"),
+        }
+
+        option_calls: list[list[str]] = []
+
+        def fake_set(tmux_bin: str, args: list[str]) -> bool:
+            option_calls.append([tmux_bin, *args])
+            return True
+
+        out = io.StringIO()
+        cfg1 = _cfg(paused_panes=("%1",))
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([p_paused, p_disc, p_ok], "")),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                side_effect=lambda t, require_ssh_cmd=True: insp_map[t.pane_id],
+            ),
+            patch("tmux_keepalive_daemon.send_keepalive", return_value=(True, "")),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(
+                cfg=cfg1,
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=100.0,
+                update_ui=True,
+            )
+
+        self.assertEqual(
+            option_calls,
+            [
+                ["tmux", "-g", "@keepalive_state", "active"],
+                ["tmux", "-p", "-t", "%1", "@keepalive_pane", "paused"],
+                ["tmux", "-p", "-t", "%2", "@keepalive_pane", "disc"],
+            ],
+        )
+        self.assertEqual(loop_state.last_global_ui_state, "active")
+        self.assertEqual(loop_state.pane_ui_states, {"%1": "paused", "%2": "disc"})
+
+        # Second tick: %1 unpaused & healthy, %2 removed, %3 busy.
+        option_calls.clear()
+        insp_map2 = {
+            "%1": _insp("idle_remote", detail="remote_prompt", screen_hash="h1"),
+            "%3": _insp("busy", detail="active_output_or_input", screen_hash="h3b"),
+        }
+        cfg2 = _cfg(paused_panes=())
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([p_paused, p_ok], "")),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                side_effect=lambda t, require_ssh_cmd=True: insp_map2[t.pane_id],
+            ),
+            patch("tmux_keepalive_daemon.send_keepalive", return_value=(True, "")),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(
+                cfg=cfg2,
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=200.0,
+                update_ui=True,
+            )
+
+        # %1 should be unset; %2 was removed so popped without tmux call; global stayed active (deduped).
+        self.assertEqual(
+            option_calls,
+            [["tmux", "-pu", "-t", "%1", "@keepalive_pane"]],
+        )
+        self.assertEqual(loop_state.pane_ui_states, {})
+
+    def test_deselected_live_pane_unsets_badge_and_retries_while_destroyed_pane_skips_tmux(
+        self,
+    ) -> None:
+        loop_state = tkd.LoopState(last_global_ui_state="active")
+        p_live_deselected = _pane(
+            pane_id="%10", label="other:1.0", session="other", window="other:1", current_cmd="zsh"
+        )
+        p_destroyed = _pane(pane_id="%11", label="deploy:1.1", current_cmd="zsh")
+        p_selected = _pane(pane_id="%12", label="deploy:1.2")
+
+        loop_state.pane_states = {
+            "%10": tkd.PaneRuntimeState(last_label="deploy:1.0"),
+            "%11": tkd.PaneRuntimeState(last_label="deploy:1.1"),
+        }
+        loop_state.pane_ui_states = {"%10": "disc", "%11": "paused"}
+
+        option_calls: list[list[str]] = []
+        fail_once = True
+
+        def fake_set(tmux_bin: str, args: list[str]) -> bool:
+            nonlocal fail_once
+            option_calls.append([tmux_bin, *args])
+            if fail_once and "-pu" in args and "%10" in args:
+                fail_once = False
+                return False
+            return True
+
+        out = io.StringIO()
+        cfg = _cfg(sessions=("deploy",))
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([p_live_deselected, p_selected], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                return_value=_insp("busy", detail="active_output_or_input", screen_hash="h12"),
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            # Tick 1: %11 destroyed -> dropped without tmux call; %10 live -> unset attempted & fails -> stays tracked.
+            tkd._execute_tick(
+                cfg=cfg,
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=10.0,
+                update_ui=True,
+            )
+
+        self.assertEqual(
+            option_calls,
+            [["tmux", "-pu", "-t", "%10", "@keepalive_pane"]],
+        )
+        self.assertEqual(loop_state.pane_ui_states, {"%10": "disc"})
+        self.assertNotIn("%10", loop_state.pane_states)
+        self.assertNotIn("%11", loop_state.pane_states)
+
+        option_calls.clear()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([p_live_deselected, p_selected], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                return_value=_insp("busy", detail="active_output_or_input", screen_hash="h12"),
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            # Tick 2: %10 unset retried -> succeeds and cleared.
+            tkd._execute_tick(
+                cfg=cfg,
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=40.0,
+                update_ui=True,
+            )
+
+        self.assertEqual(
+            option_calls,
+            [["tmux", "-pu", "-t", "%10", "@keepalive_pane"]],
+        )
+        self.assertEqual(loop_state.pane_ui_states, {})
+        # Sanity check that destroyed fixture pane wasn't present in existing_ids.
+        self.assertNotEqual(p_destroyed.pane_id, p_live_deselected.pane_id)
+
+    def test_execute_tick_global_pause_sets_paused_and_clears_pane_badges(self) -> None:
+        loop_state = tkd.LoopState(
+            last_global_ui_state="active",
+            pane_ui_states={"%2": "disc"},
+        )
+        option_calls: list[list[str]] = []
+
+        def fake_set(tmux_bin: str, args: list[str]) -> bool:
+            option_calls.append([tmux_bin, *args])
+            return True
+
+        out = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            patch("tmux_keepalive_daemon.list_all_panes") as mock_list,
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(
+                cfg=_cfg(paused=True),
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=10.0,
+                update_ui=True,
+            )
+
+        mock_list.assert_not_called()
+        self.assertEqual(
+            option_calls,
+            [
+                ["tmux", "-g", "@keepalive_state", "paused"],
+                ["tmux", "-pu", "-t", "%2", "@keepalive_pane"],
+            ],
+        )
+        self.assertEqual(loop_state.last_global_ui_state, "paused")
+        self.assertEqual(loop_state.pane_ui_states, {})
+
+    def test_update_ui_false_and_once_do_not_touch_tmux_options(self) -> None:
+        loop_state = tkd.LoopState()
+        out = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([_pane("%9")], "")),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                return_value=_insp("disconnected", detail="cmd=zsh"),
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option") as mock_set,
+            patch("tmux_keepalive_daemon._unset_tmux_option") as mock_unset,
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(
+                cfg=_cfg(),
+                loop_state=loop_state,
+                require_ssh_cmd=True,
+                log_paused_tick=True,
+                now_mono=10.0,
+                update_ui=False,
+            )
+
+        mock_set.assert_not_called()
+        mock_unset.assert_not_called()
+        self.assertIsNone(loop_state.last_global_ui_state)
+        self.assertEqual(loop_state.pane_ui_states, {})
+
+        out_once = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.load_control_config", return_value=_cfg()),
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([], "")),
+            patch("tmux_keepalive_daemon._set_tmux_option") as mock_set2,
+            patch("tmux_keepalive_daemon._unset_tmux_option") as mock_unset2,
+            patch("tmux_keepalive_daemon.signal.signal"),
+            redirect_stdout(out_once),
+        ):
+            rc = tkd.run_daemon(Path("/nonexistent/control.json"), once=True)
+
+        self.assertEqual(rc, 0)
+        mock_set2.assert_not_called()
+        mock_unset2.assert_not_called()
+
+    def test_run_daemon_clears_ui_states_on_shutdown(self) -> None:
+        out = io.StringIO()
+        option_calls: list[list[str]] = []
+
+        def fake_set(tmux_bin: str, args: list[str]) -> bool:
+            option_calls.append([tmux_bin, *args])
+            return True
+
+        captured_handlers: dict[int, object] = {}
+
+        def fake_signal(sig: int, handler: object) -> None:
+            captured_handlers[sig] = handler
+
+        class _StopAfterOneTickEvent:
+            def __init__(self) -> None:
+                self._stopped = False
+
+            def is_set(self) -> bool:
+                return self._stopped
+
+            def set(self) -> None:
+                self._stopped = True
+
+            def wait(self, _timeout: float) -> bool:
+                self._stopped = True
+                return True
+
+        with (
+            patch("tmux_keepalive_daemon.threading.Event", _StopAfterOneTickEvent),
+            patch("tmux_keepalive_daemon.signal.signal", side_effect=fake_signal),
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch("tmux_keepalive_daemon.load_control_config", return_value=_cfg()),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([_pane("%7", current_cmd="zsh")], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                return_value=_insp("disconnected", detail="cmd=zsh"),
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            rc = tkd.run_daemon(Path("/nonexistent/control.json"), once=False)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            option_calls,
+            [
+                ["tmux", "-g", "@keepalive_state", "active"],
+                ["tmux", "-p", "-t", "%7", "@keepalive_pane", "disc"],
+                ["tmux", "-gu", "@keepalive_state"],
+                ["tmux", "-pu", "-t", "%7", "@keepalive_pane"],
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,8 +7,10 @@ set -g default-shell $SHELL
 set -g default-terminal "tmux-256color"
 
 # ==================== 终端颜色 & 协议 ====================
-# 真彩色支持
-set -ga terminal-features ",xterm-256color:RGB"
+# 真彩色与终端能力（命名条目，重载幂等去重）
+set -su terminal-features
+set -s terminal-features[xterm]     "xterm-256color:RGB:usstyle:overline:hyperlinks:extkeys:sync"
+set -s terminal-features[alacritty] "alacritty*:RGB:usstyle:overline:hyperlinks:extkeys:sync"
 
 # 图片协议 / OSC 支持（chafa、OSC-52 剪贴板必须）
 set -gq allow-passthrough on
@@ -64,8 +66,6 @@ set -g word-separators " -_()@,[]{}:=/"
 set -g status-interval 5
 
 # ==================== tpack 插件管理 ====================
-set -g @plugin 'tmux-plugins/tmux-sensible'      # 基础优化插件
-
 # 会话持久化
 set -g @plugin 'tmux-plugins/tmux-resurrect'
 set -g @plugin 'tmux-plugins/tmux-continuum'

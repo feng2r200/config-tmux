@@ -159,6 +159,11 @@ class LoopState:
     missing_windows: set[str] = field(default_factory=set)
     missing_panes: set[str] = field(default_factory=set)
     last_list_error: str = ""
+    last_global_ui_state: str | None = None
+    pane_ui_states: dict[str, str] = field(default_factory=dict)
+
+
+UI_OPTION_TIMEOUT_SEC: float = 2.0
 
 
 def format_ts() -> str:
@@ -742,18 +747,93 @@ def decide_pane_action(
     return "send", idle_sec
 
 
+def _set_tmux_option(tmux_bin: str, option_args: list[str]) -> bool:
+    """Run `tmux set-option` with a short timeout without disrupting keepalive."""
+    try:
+        res = subprocess.run(
+            [tmux_bin, "set-option", *option_args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=UI_OPTION_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f"[{format_ts()}] WARN: tmux set-option {' '.join(option_args)} error: {exc}",
+            flush=True,
+        )
+        return False
+    if res.returncode != 0:
+        detail = res.stderr.strip() or f"rc={res.returncode}"
+        print(
+            f"[{format_ts()}] WARN: tmux set-option {' '.join(option_args)} failed: {detail}",
+            flush=True,
+        )
+        return False
+    return True
+
+
+def _unset_tmux_option(tmux_bin: str, option_args: list[str]) -> bool:
+    """Run `tmux set-option` unset args with a short timeout without disrupting keepalive."""
+    return _set_tmux_option(tmux_bin, option_args)
+
+
+def _sync_global_ui_state(
+    tmux_bin: str, state: LoopState, ui_state: str
+) -> None:
+    """Push global `@keepalive_state` only when it changes."""
+    if state.last_global_ui_state == ui_state:
+        return
+    if _set_tmux_option(tmux_bin, ["-g", "@keepalive_state", ui_state]):
+        state.last_global_ui_state = ui_state
+
+
+def _sync_pane_ui_state(
+    tmux_bin: str, state: LoopState, pane_id: str, ui_state: str | None
+) -> None:
+    """Push or clear per-pane `@keepalive_pane` only when it changes."""
+    if state.pane_ui_states.get(pane_id) == ui_state:
+        return
+    if ui_state is None:
+        if _unset_tmux_option(tmux_bin, ["-pu", "-t", pane_id, "@keepalive_pane"]):
+            state.pane_ui_states.pop(pane_id, None)
+    else:
+        if _set_tmux_option(
+            tmux_bin, ["-p", "-t", pane_id, "@keepalive_pane", ui_state]
+        ):
+            state.pane_ui_states[pane_id] = ui_state
+
+
+def _clear_all_ui_states(tmux_bin: str, state: LoopState) -> None:
+    """Best-effort cleanup of global and tracked per-pane keepalive UI options."""
+    _unset_tmux_option(tmux_bin, ["-gu", "@keepalive_state"])
+    for pane_id in list(state.pane_ui_states):
+        _unset_tmux_option(tmux_bin, ["-pu", "-t", pane_id, "@keepalive_pane"])
+    state.last_global_ui_state = None
+    state.pane_ui_states.clear()
+
+
 def _execute_tick(
     cfg: ControlConfig,
     loop_state: LoopState,
     require_ssh_cmd: bool,
     log_paused_tick: bool,
     now_mono: float,
+    update_ui: bool = True,
 ) -> None:
     """Execute one keepalive check cycle across dynamically discovered panes."""
+    tmux_bin = resolve_tmux_bin() if update_ui else ""
     if cfg.paused:
+        if update_ui:
+            _sync_global_ui_state(tmux_bin, loop_state, "paused")
+            for pane_id in list(loop_state.pane_ui_states):
+                _sync_pane_ui_state(tmux_bin, loop_state, pane_id, None)
         if log_paused_tick:
             print(f"[{format_ts()}] PAUSED (skipping keepalive)", flush=True)
         return
+
+    if update_ui:
+        _sync_global_ui_state(tmux_bin, loop_state, "active")
 
     all_panes, list_err = list_all_panes()
     if list_err:
@@ -802,6 +882,7 @@ def _execute_tick(
             )
     loop_state.missing_panes = missing_pane_set
 
+    existing_ids = {pane.pane_id for pane in all_panes}
     active_ids = {target.pane_id for target in selected}
     for removed_id in list(loop_state.pane_states.keys()):
         if removed_id not in active_ids:
@@ -811,6 +892,13 @@ def _execute_tick(
                 f"[{format_ts()}] {removed_label} ({removed_id}): pane removed",
                 flush=True,
             )
+
+    for removed_id in list(loop_state.pane_ui_states.keys()):
+        if removed_id not in active_ids:
+            if update_ui and removed_id in existing_ids:
+                _sync_pane_ui_state(tmux_bin, loop_state, removed_id, None)
+            else:
+                loop_state.pane_ui_states.pop(removed_id, None)
 
     for target in selected:
         state = loop_state.pane_states.setdefault(
@@ -825,6 +913,10 @@ def _execute_tick(
             target.pane_id,
             session=target.session,
         ):
+            if update_ui:
+                _sync_pane_ui_state(
+                    tmux_bin, loop_state, target.pane_id, "paused"
+                )
             if state.last_logged_action != "paused":
                 print(f"[{format_ts()}] {tag}: paused/skipped", flush=True)
                 state.last_logged_action = "paused"
@@ -853,6 +945,8 @@ def _execute_tick(
         )
 
         if action == "send":
+            if update_ui:
+                _sync_pane_ui_state(tmux_bin, loop_state, target.pane_id, None)
             ok, err = send_keepalive(target.pane_id)
             if ok:
                 state.last_send_mono = now_mono
@@ -869,6 +963,10 @@ def _execute_tick(
                 )
                 state.last_logged_action = "error"
         elif action == "disconnected":
+            if update_ui:
+                _sync_pane_ui_state(
+                    tmux_bin, loop_state, target.pane_id, "disc"
+                )
             disc_key = f"disconnected:{insp.detail}"
             if state.last_logged_action != disc_key:
                 print(
@@ -878,6 +976,8 @@ def _execute_tick(
                 )
                 state.last_logged_action = disc_key
         elif action == "busy":
+            if update_ui:
+                _sync_pane_ui_state(tmux_bin, loop_state, target.pane_id, None)
             if state.last_logged_action != "busy":
                 print(
                     f"[{format_ts()}] {tag}: busy/skipped last={insp.last_line[:80]!r}",
@@ -885,6 +985,8 @@ def _execute_tick(
                 )
                 state.last_logged_action = "busy"
         elif action == "active_changed":
+            if update_ui:
+                _sync_pane_ui_state(tmux_bin, loop_state, target.pane_id, None)
             print(
                 f"[{format_ts()}] {tag}: activity detected -> idle timer reset "
                 f"(hash={insp.screen_hash}, threshold={idle_threshold}s)",
@@ -892,6 +994,8 @@ def _execute_tick(
             )
             state.last_logged_action = "active_changed"
         elif action == "idle_waiting":
+            if update_ui:
+                _sync_pane_ui_state(tmux_bin, loop_state, target.pane_id, None)
             if state.last_logged_action != "idle_waiting":
                 print(
                     f"[{format_ts()}] {tag}: idle_waiting "
@@ -900,6 +1004,8 @@ def _execute_tick(
                 )
                 state.last_logged_action = "idle_waiting"
         elif action == "cooldown":
+            if update_ui:
+                _sync_pane_ui_state(tmux_bin, loop_state, target.pane_id, None)
             state.last_logged_action = "cooldown"
         else:
             print(
@@ -967,84 +1073,90 @@ def run_daemon(
             require_ssh_cmd=require_ssh_cmd,
             log_paused_tick=True,
             now_mono=time.monotonic(),
+            update_ui=False,
         )
         return 0
 
     prev_cfg: ControlConfig | None = None
     paused_notice_logged = False
     next_check_at = 0.0
+    tmux_bin = resolve_tmux_bin()
 
-    while not stop_event.is_set():
-        cfg = load_control_config(control_path, cfg)
+    try:
+        while not stop_event.is_set():
+            cfg = load_control_config(control_path, cfg)
 
-        if prev_cfg is not None:
-            if cfg.paused != prev_cfg.paused:
-                if cfg.paused:
-                    print(f"[{format_ts()}] PAUSED (all panes)", flush=True)
-                    paused_notice_logged = False
-                else:
-                    print(f"[{format_ts()}] RESUMED", flush=True)
-                    paused_notice_logged = False
+            if prev_cfg is not None:
+                if cfg.paused != prev_cfg.paused:
+                    if cfg.paused:
+                        print(f"[{format_ts()}] PAUSED (all panes)", flush=True)
+                        paused_notice_logged = False
+                    else:
+                        print(f"[{format_ts()}] RESUMED", flush=True)
+                        paused_notice_logged = False
+                        next_check_at = 0.0
+
+                if cfg.paused_sessions != prev_cfg.paused_sessions:
+                    print(
+                        f"[{format_ts()}] updated paused_sessions={list(cfg.paused_sessions)}",
+                        flush=True,
+                    )
                     next_check_at = 0.0
 
-            if cfg.paused_sessions != prev_cfg.paused_sessions:
-                print(
-                    f"[{format_ts()}] updated paused_sessions={list(cfg.paused_sessions)}",
-                    flush=True,
+                if cfg.paused_windows != prev_cfg.paused_windows:
+                    print(
+                        f"[{format_ts()}] updated paused_windows={list(cfg.paused_windows)}",
+                        flush=True,
+                    )
+                    next_check_at = 0.0
+
+                if cfg.paused_panes != prev_cfg.paused_panes:
+                    print(
+                        f"[{format_ts()}] updated paused_panes={list(cfg.paused_panes)}",
+                        flush=True,
+                    )
+                    next_check_at = 0.0
+
+                if (
+                    cfg.sessions != prev_cfg.sessions
+                    or cfg.windows != prev_cfg.windows
+                    or cfg.panes != prev_cfg.panes
+                    or cfg.check_interval_sec != prev_cfg.check_interval_sec
+                    or cfg.idle_threshold_sec != prev_cfg.idle_threshold_sec
+                    or cfg.interval_sec != prev_cfg.interval_sec
+                    or cfg.pane_intervals != prev_cfg.pane_intervals
+                    or cfg.pane_idle_thresholds != prev_cfg.pane_idle_thresholds
+                ):
+                    print(
+                        f"[{format_ts()}] reloaded policy: sessions={list(cfg.sessions)} "
+                        f"windows={list(cfg.windows)} "
+                        f"panes={list(cfg.panes)} "
+                        f"check={cfg.check_interval_sec}s "
+                        f"idle_threshold={cfg.idle_threshold_sec}s/{dict(cfg.pane_idle_thresholds)} "
+                        f"interval={cfg.interval_sec}s/{dict(cfg.pane_intervals)}",
+                        flush=True,
+                    )
+                    next_check_at = 0.0
+
+            prev_cfg = cfg
+
+            now_mono = time.monotonic()
+            if now_mono >= next_check_at:
+                next_check_at = now_mono + float(max(5, cfg.check_interval_sec))
+                _execute_tick(
+                    cfg=cfg,
+                    loop_state=loop_state,
+                    require_ssh_cmd=require_ssh_cmd,
+                    log_paused_tick=not paused_notice_logged,
+                    now_mono=now_mono,
+                    update_ui=True,
                 )
-                next_check_at = 0.0
+                if cfg.paused:
+                    paused_notice_logged = True
 
-            if cfg.paused_windows != prev_cfg.paused_windows:
-                print(
-                    f"[{format_ts()}] updated paused_windows={list(cfg.paused_windows)}",
-                    flush=True,
-                )
-                next_check_at = 0.0
-
-            if cfg.paused_panes != prev_cfg.paused_panes:
-                print(
-                    f"[{format_ts()}] updated paused_panes={list(cfg.paused_panes)}",
-                    flush=True,
-                )
-                next_check_at = 0.0
-
-            if (
-                cfg.sessions != prev_cfg.sessions
-                or cfg.windows != prev_cfg.windows
-                or cfg.panes != prev_cfg.panes
-                or cfg.check_interval_sec != prev_cfg.check_interval_sec
-                or cfg.idle_threshold_sec != prev_cfg.idle_threshold_sec
-                or cfg.interval_sec != prev_cfg.interval_sec
-                or cfg.pane_intervals != prev_cfg.pane_intervals
-                or cfg.pane_idle_thresholds != prev_cfg.pane_idle_thresholds
-            ):
-                print(
-                    f"[{format_ts()}] reloaded policy: sessions={list(cfg.sessions)} "
-                    f"windows={list(cfg.windows)} "
-                    f"panes={list(cfg.panes)} "
-                    f"check={cfg.check_interval_sec}s "
-                    f"idle_threshold={cfg.idle_threshold_sec}s/{dict(cfg.pane_idle_thresholds)} "
-                    f"interval={cfg.interval_sec}s/{dict(cfg.pane_intervals)}",
-                    flush=True,
-                )
-                next_check_at = 0.0
-
-        prev_cfg = cfg
-
-        now_mono = time.monotonic()
-        if now_mono >= next_check_at:
-            next_check_at = now_mono + float(max(5, cfg.check_interval_sec))
-            _execute_tick(
-                cfg=cfg,
-                loop_state=loop_state,
-                require_ssh_cmd=require_ssh_cmd,
-                log_paused_tick=not paused_notice_logged,
-                now_mono=now_mono,
-            )
-            if cfg.paused:
-                paused_notice_logged = True
-
-        stop_event.wait(POLL_STEP_SEC)
+            stop_event.wait(POLL_STEP_SEC)
+    finally:
+        _clear_all_ui_states(tmux_bin, loop_state)
 
     print(f"[{format_ts()}] keepalive daemon exited", flush=True)
     return 0

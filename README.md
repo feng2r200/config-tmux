@@ -11,7 +11,8 @@
 
 ## 依赖
 
-- `tmux`（本配置在 `tmux 3.6a` 下验证过）
+- `tmux`（本配置基于 `tmux 3.8` 验证）
+- `tpack`（插件管理，加载 `tmux-resurrect` / `tmux-continuum`；已移除 `tmux-sensible`，基础选项由 `conf/base.tmux` 直接维护）
 - `fzf`（pane picker 需要）
 - `zsh`（`conf/scripts/pane-tree-fzf.sh`）
 - `bash`（`conf/scripts/popuptmux.sh`）
@@ -20,7 +21,16 @@
 
 将本仓库放到 `$XDG_CONFIG_HOME/tmux`（常见是 `~/.config/tmux`），确保入口文件为：
 
-- `tmux.conf`（会 `source-file` 加载 `conf/base.tmux`、`conf/style.tmux`、`conf/unbind.tmux`、`conf/bind.tmux`）
+- `tmux.conf`（按顺序 `source-file` 加载 `conf/base.tmux`、`conf/theme.tmux`、`conf/style.tmux`、`conf/unbind.tmux`、`conf/bind.tmux`，最后执行 `run 'tpack init'`）
+
+## 主题、视觉与 tmux 3.8 特性
+
+- **主题与色板（`conf/theme.tmux`）**：集中定义核心色板、高对比度环境护栏色（`PROD` 红 / `TEST` 青绿）、共享 `@thm_fzf_colors`，并配置 tmux 3.8 原生 `set -s theme detect` 与 10 项 `dark-theme-*`。
+- **图标回退（`@ui_icons`）**：默认 `1`（Nerd Font + Unicode）；在未安装 Nerd Font 的 SSH 或精简终端中，可临时执行 `tmux set -g @ui_icons 0`（或在 `conf/theme.tmux` 中改为 `"0"`）切换为纯 Unicode/ASCII 回退显示。
+- **透明底部状态栏与动态环境护栏（`conf/style.tmux`）**：底部透明背景、`status-justify absolute-centre`、`window-style`/`window-active-style` 保持 `default` 以保留终端透明感；通过 `set -gu status-format` 恢复 tmux 3.8 默认状态栏格式（保留可点击窗口与 `tmux-continuum` 兼容）。窗口标签、边框、全局顶部窗格栏与 `status-left` 均按窗口选项 `@workspace_env`（`prod`/`test`）动态着色，优先级色条顺序为 `SYNC > PROD > TEST > PREFIX > COPY > ACTION > ZOOM > default`。
+- **全局顶部窗格栏**：全局启用 `pane-border-status top`，展示窗格序号、当前命令、路径/标题（SSH 窗格标识 `ssh`），并联动 `@keepalive_pane` 显示保活异常或暂停状态。
+- **tmux 3.8 浮层与 copy-mode 升级**：圆角 `popup-*` / `menu-*`、居中浮层消息（`message-style` / `message-command-style`）、`copy-mode-line-numbers hybrid` 混合行号与当前行高亮、右侧叠加式模态滚动条（`pane-scrollbars modal`），以及统一配色的 `tree-mode-*` / `display-panes-*` / `clock-mode-colour`。
+- **终端能力重载幂等**：`conf/base.tmux` 使用 `set -su terminal-features` 配合命名键 `terminal-features[xterm]` 与 `terminal-features[alacritty]`（`RGB:usstyle:overline:hyperlinks:extkeys:sync`），避免重复 `prefix A r` 重载时数组膨胀。
 
 ## 快捷键（核心）
 
@@ -59,7 +69,7 @@
 - 私有模板：`sessions/local/<name>.sh`（已加入 `.gitignore`，优先级高于共享模板）
 - 约定：模板实现 `workspace_create <session>` 与可选的 `workspace_apply_style <session>`，内部通过 `tmux_cmd` 调用 tmux；当会话已存在时 `ensure`/`open` 绝不增删或重置已有窗口与 pane，仅在缺少 `@workspace_styled=1` 时幂等补挂样式。
 - `resurrect` 恢复联动：`@resurrect-hook-post-restore-all` 会在恢复完成后自动执行 `session-manager.sh restyle-all` 无损重挂样式；`@resurrect-processes` 默认不含 `ssh`，避免恢复时自动重放连接。
-- `status-left` 会按窗口选项 `@workspace_env`（如 `prod` 红 / `test` 青绿）动态着色，其余普通会话保持默认外观。
+- 窗口只需声明 `@workspace_env`（如 `prod` / `test`），无需硬编码颜色；`conf/style.tmux` 会自动为 `status-left`、窗口标签、边框及全局顶部窗格栏动态着色，其余普通会话保持默认外观。
 - 配合 shell 函数 `tm [name]`：有参直接精确匹配打开/新建，无参通过 `fzf` 合并选择运行中会话与可用模板。
 
 ## Pane Picker（`prefix g`）
@@ -91,6 +101,8 @@
 - `keepalive/tmux_keepalive_control.json`：热重载控制配置
 
 机制：通过 `tmux list-panes -a` 按配置动态发现目标 pane（以不可变 `pane_id` 追踪，支持窗口/pane 动态增删与重排）；仅在前景命令为 `ssh`、处于远端空闲提示符且屏幕 SHA-256 在 `idle_threshold_sec` 内无变化时发送静默 `tmux send-keys C-e`，避免干扰正在输入或输出中的终端。
+
+- 状态栏与窗格栏联动：守护进程写入 `@keepalive_state`（右侧状态栏显示 `KA` 徽章：`active` 为绿色、`paused` 为橙色）与 `@keepalive_pane`（全局顶部窗格栏显示 `KA:paused` / `KA:disc` 提示）。
 
 常用配置字段（支持运行中热重载）：
 

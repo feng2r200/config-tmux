@@ -75,18 +75,25 @@ inside_popup() {
         '
   }
 
-  local preview_window lines
+  local fzf_colors
+  fzf_colors="$(tmux show-option -gqv @thm_fzf_colors 2>/dev/null || true)"
+  : "${fzf_colors:=bg:#151517,bg+:#2a2a2a,fg:#e0dedf,fg+:#eaf5f5,hl:#6fa3fd,hl+:#c48fff,info:#5fa9b4,prompt:#6fa3fd,pointer:#c48fff,marker:#d9ba6f,spinner:#c48fff,header:#8a8a8a,border:#4b4b4b,gutter:#151517}"
+
+  local preview_window term_lines
   preview_window="${TMUX_PANE_PICKER_PREVIEW_WINDOW}"
   if [[ -z "$preview_window" ]]; then
-    lines="${LINES:-0}"
-    if [[ "$lines" =~ '^[0-9]+$' ]] && (( lines > 0 && lines < 24 )); then
-      preview_window='right,70%,nowrap'
+    term_lines="${LINES:-0}"
+    if [[ "$term_lines" =~ '^[0-9]+$' ]] && (( term_lines > 0 && term_lines < 24 )); then
+      preview_window='right,70%,nowrap,border-rounded'
     else
-      preview_window='down,60%,nowrap'
+      preview_window='down,60%,nowrap,border-rounded'
     fi
   fi
   if [[ "$preview_window" != *",wrap"* && "$preview_window" != *",nowrap"* ]]; then
     preview_window="${preview_window},nowrap"
+  fi
+  if [[ ",${preview_window//:/,}," != *",border"* ]]; then
+    preview_window="${preview_window},border-rounded"
   fi
 
   local out action_line
@@ -112,7 +119,14 @@ inside_popup() {
       | sort -t '|' -k1,1n -k5,5 -k6,6n -k7,7n \
       | awk -F '|' 'BEGIN { OFS="|" } { print $2, $3, $4 }' \
       | fzf --height=100% --multi --delimiter='|' --with-nth=3 \
-          --prompt='pane> ' \
+          --color="$fzf_colors" \
+          --border=rounded \
+          --border-label=" pane tree " \
+          --prompt="❯ " \
+          --pointer="▊" \
+          --marker="●" \
+          --separator="─" \
+          --scrollbar="│" \
           --header='Tab=标记  Enter/Ctrl-j=join  Ctrl-o=move  Ctrl-l/Alt-Enter=link/unlink  [@]=当前window内  [>]=当前pane  [*]=该window活动pane  [L]=该window被link到多个session' \
           --preview-window="$preview_window" \
           --bind "enter:print(ACTION|join)+execute-silent(echo {2} > ${(qqq)cursor_file})+accept" \
@@ -261,8 +275,7 @@ main() {
       dst_win="$(tmux display-message -p -t "$dst_pane" "#{window_id}")"
       dst_sess="$(tmux display-message -p -t "$dst_pane" "#{session_id}")"
       dst_path="$(tmux display-message -p -t "$dst_pane" "#{pane_current_path}")"
-      tmux popup -E -d "$dst_path" -xC -yC -w "${TMUX_PANE_PICKER_WIDTH}" -h "${TMUX_PANE_PICKER_HEIGHT}" \
-        -T "pane picker" \
+      tmux popup -E -b rounded -T " pane picker " -d "$dst_path" -xC -yC -w "${TMUX_PANE_PICKER_WIDTH}" -h "${TMUX_PANE_PICKER_HEIGHT}" \
         -e "TMUX_PANE_PICKER_DST_PANE=${dst_pane}" \
         -e "TMUX_PANE_PICKER_DST_WIN=${dst_win}" \
         -e "TMUX_PANE_PICKER_DST_SESSION=${dst_sess}" \

@@ -23,6 +23,8 @@ workspace_apply_style() {
   local session="${1:?missing session name}"
   local win_id win_name
 
+  # Colors, borders, and top-bar badges are centrally rendered by conf/theme.tmux + conf/style.tmux
+  # based on @workspace_env. Only tag the window and lock renaming here.
   while IFS=$'\t' read -r win_id win_name; do
     [[ -n "${win_id}" ]] || continue
     case "${win_name}" in
@@ -30,25 +32,11 @@ workspace_apply_style() {
         tmux_cmd set-window-option -t "${win_id}" automatic-rename off
         tmux_cmd set-window-option -t "${win_id}" allow-rename off
         tmux_cmd set-window-option -t "${win_id}" @workspace_env "prod"
-        tmux_cmd set-window-option -t "${win_id}" window-status-style "fg=colour203,bg=colour52"
-        tmux_cmd set-window-option -t "${win_id}" window-status-current-style "fg=white,bg=colour160,bold"
-        tmux_cmd set-window-option -t "${win_id}" pane-border-style "fg=colour88"
-        tmux_cmd set-window-option -t "${win_id}" pane-active-border-style "fg=colour196"
-        tmux_cmd set-window-option -t "${win_id}" pane-border-status top
-        tmux_cmd set-window-option -t "${win_id}" pane-border-format \
-          " #{?pane_active,#[fg=white,bg=colour160,bold],#[fg=colour203,bg=colour52]} PROD #[default] #[fg=colour217]P#P#[default] #{pane_title} #[fg=colour245](#{pane_current_command}) "
         ;;
       test|test-*)
         tmux_cmd set-window-option -t "${win_id}" automatic-rename off
         tmux_cmd set-window-option -t "${win_id}" allow-rename off
         tmux_cmd set-window-option -t "${win_id}" @workspace_env "test"
-        tmux_cmd set-window-option -t "${win_id}" window-status-style "fg=colour115,bg=colour23"
-        tmux_cmd set-window-option -t "${win_id}" window-status-current-style "fg=colour232,bg=colour43,bold"
-        tmux_cmd set-window-option -t "${win_id}" pane-border-style "fg=colour23"
-        tmux_cmd set-window-option -t "${win_id}" pane-active-border-style "fg=colour43"
-        tmux_cmd set-window-option -t "${win_id}" pane-border-status top
-        tmux_cmd set-window-option -t "${win_id}" pane-border-format \
-          " #{?pane_active,#[fg=colour232,bg=colour43,bold],#[fg=colour115,bg=colour23]} TEST #[default] #[fg=colour158]P#P#[default] #{pane_title} #[fg=colour245](#{pane_current_command}) "
         ;;
     esac
   done < <(tmux_cmd list-windows -t "=${session}" -F "#{window_id}"$'\t'"#{window_name}" 2>/dev/null || true)

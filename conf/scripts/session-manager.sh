@@ -59,6 +59,28 @@ run_recipe_fn() {
   )
 }
 
+normalize_env_window_styles() {
+  local session_name="${1:?missing session name}"
+  local wid env_tag opt
+  local -a legacy_opts=(
+    window-status-style
+    window-status-current-style
+    pane-border-style
+    pane-active-border-style
+    pane-border-format
+    pane-border-status
+  )
+
+  while IFS= read -r wid; do
+    [[ -n "${wid}" ]] || continue
+    env_tag="$(tmux_cmd show-options -wqv -t "${wid}" @workspace_env 2>/dev/null || true)"
+    [[ -n "${env_tag}" ]] || continue
+    for opt in "${legacy_opts[@]}"; do
+      tmux_cmd set-window-option -u -t "${wid}" "${opt}" 2>/dev/null || true
+    done
+  done < <(tmux_cmd list-windows -t "=${session_name}" -F '#{window_id}' 2>/dev/null || true)
+}
+
 apply_style_if_needed() {
   local session_name="${1:?missing session name}"
   local force="${2:-0}"
@@ -74,6 +96,7 @@ apply_style_if_needed() {
   fi
 
   run_recipe_fn "${recipe}" "workspace_apply_style" "${session_name}" 0
+  normalize_env_window_styles "${session_name}"
   tmux_cmd set-option -t "=${session_name}:" @workspace_styled 1
 }
 
@@ -154,7 +177,20 @@ cmd_pick() {
   fi
 
   command -v fzf >/dev/null 2>&1 || die "missing command: fzf"
-  selected="$(print -r -- "${candidates}" | fzf --delimiter=$'\t' --with-nth=2 --select-1 --exit-0)" || fzf_rc=$?
+  local fzf_colors
+  fzf_colors="$(tmux_cmd show-option -gqv @thm_fzf_colors 2>/dev/null || true)"
+  : "${fzf_colors:=bg:#151517,bg+:#2a2a2a,fg:#e0dedf,fg+:#eaf5f5,hl:#6fa3fd,hl+:#c48fff,info:#5fa9b4,prompt:#6fa3fd,pointer:#c48fff,marker:#d9ba6f,spinner:#c48fff,header:#8a8a8a,border:#4b4b4b,gutter:#151517}"
+  selected="$(print -r -- "${candidates}" | fzf \
+    --delimiter=$'\t' \
+    --with-nth=2 \
+    --select-1 \
+    --exit-0 \
+    --color="${fzf_colors}" \
+    --border=rounded \
+    --border-label=" sessions " \
+    --prompt="❯ " \
+    --pointer="▊" \
+    --header="Enter 切换/创建工作区")" || fzf_rc=$?
   if (( fzf_rc != 0 )); then
     return 0
   fi
