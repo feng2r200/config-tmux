@@ -953,6 +953,44 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
             ],
         )
 
+    def test_bastion_session_ended_banner_triggers_disconnected_rollup(self) -> None:
+        banner = "会话已结束。按下 ENTER 继续连接其他会话，按 'r' 重新连接当前会话，或按 'q' 键退出。\n"
+        insp_ended = tkd.classify_pane("ssh", banner, require_ssh_cmd=True)
+        self.assertEqual(insp_ended.status, "disconnected")
+        self.assertEqual(insp_ended.detail, "disconnect_marker")
+
+        state = tkd.LoopState()
+        p_ok = _pane("%1", "deploy:1.0")
+        p_ended = _pane("%2", "deploy:1.1", current_cmd="ssh")
+        insp_map = {
+            "%1": _insp("idle_remote", screen_hash="h1"),
+            "%2": insp_ended,
+        }
+        out = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([p_ok, p_ended], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                side_effect=lambda t, require_ssh_cmd=True: insp_map[t.pane_id],
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", return_value=True),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(_cfg(), state, True, True, 10.0, update_ui=True)
+
+        self.assertEqual(
+            (state.last_global_ui_health, state.last_global_ui_detail),
+            ("disc", "1↓"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

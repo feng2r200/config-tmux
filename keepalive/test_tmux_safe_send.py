@@ -74,6 +74,7 @@ class EvaluatePaneGuardTests(unittest.TestCase):
             "Password authentication\n(user@bastion.example.com) Password:",
             "(user@bastion.example.com) Password:\n2nd Password:",
             "目标资产列表\n请选择目标资产：",
+            "会话已结束。按下 ENTER 继续连接其他会话，按 'r' 重新连接当前会话，或按 'q' 键退出。",
             "Connection to bastion.example.com closed.",
             "********************************\n* 交互终端 v3.3.14 *\n********************************",
             "~/workspace/demo-app\n❯ ",

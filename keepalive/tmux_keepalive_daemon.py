@@ -34,7 +34,7 @@ REMOTE_PROMPT_RE: re.Pattern[str] = re.compile(
     r")\s*$"
 )
 DISCONN_RE: re.Pattern[str] = re.compile(
-    r"(Connection to .* closed|closed by remote host|Waiting input timeout|Password:|2nd Password:|请选择目标资产|^❯\s*$)",
+    r"(Connection to .* closed|closed by remote host|Waiting input timeout|Password:|2nd Password:|请选择目标资产|会话已结束|^❯\s*$)",
     re.MULTILINE,
 )
 POLL_STEP_SEC: float = 2.0
