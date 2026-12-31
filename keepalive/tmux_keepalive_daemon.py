@@ -202,12 +202,18 @@ def resolve_state_dir(state_dir: Path | None = None) -> Path:
     return Path.home().joinpath(".local", "state", *DEFAULT_STATE_DIR_NAME)
 
 
-def _control_key(control_path: Path) -> str:
-    """Return empty key for the default control file, else a short SHA-256 hash."""
+def is_default_control_path(control_path: Path) -> bool:
+    """Return True when control_path refers to the default keepalive config."""
     resolved = control_path.expanduser().resolve(strict=False)
     default_resolved = DEFAULT_CONTROL_PATH.resolve(strict=False)
-    if resolved == default_resolved:
+    return resolved == default_resolved
+
+
+def _control_key(control_path: Path) -> str:
+    """Return empty key for the default control file, else a short SHA-256 hash."""
+    if is_default_control_path(control_path):
         return ""
+    resolved = control_path.expanduser().resolve(strict=False)
     return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
 
 
@@ -937,6 +943,78 @@ def _unset_tmux_option(tmux_bin: str, option_args: list[str]) -> bool:
     return _set_tmux_option(tmux_bin, option_args)
 
 
+def _read_tmux_global_ui_snapshot(
+    tmux_bin: str,
+) -> tuple[str | None, str | None, str | None] | None:
+    """Read `@keepalive_{state,health,detail}` from tmux without needing a client.
+
+    Returns `(state, health, detail)` on success, or `None` if tmux cannot be queried.
+    """
+    try:
+        res = subprocess.run(
+            [tmux_bin, "show-options", "-g"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=UI_OPTION_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+
+    values: dict[str, str] = {}
+    for raw_line in res.stdout.splitlines():
+        if not raw_line.startswith("@keepalive_"):
+            continue
+        if " " not in raw_line:
+            continue
+        key, val = raw_line.split(" ", 1)
+        if key not in (
+            "@keepalive_state",
+            "@keepalive_health",
+            "@keepalive_detail",
+        ):
+            continue
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+        if val:
+            values[key] = val
+
+    return (
+        values.get("@keepalive_state"),
+        values.get("@keepalive_health"),
+        values.get("@keepalive_detail"),
+    )
+
+
+def _reconcile_global_ui_cache(tmux_bin: str, state: LoopState) -> None:
+    """Refresh cached UI state from live tmux so externally wiped options self-heal."""
+    if (
+        state.last_global_ui_state is None
+        and state.last_global_ui_health is None
+        and state.last_global_ui_detail is None
+    ):
+        return
+
+    snap = _read_tmux_global_ui_snapshot(tmux_bin)
+    if snap is None:
+        return
+
+    live_state, live_health, live_detail = snap
+    if (
+        live_state is None
+        and live_health is None
+        and live_detail is None
+        and state.last_global_ui_state is not None
+    ):
+        state.pane_ui_states.clear()
+
+    state.last_global_ui_state = live_state
+    state.last_global_ui_health = live_health
+    state.last_global_ui_detail = live_detail
+
+
 def _sync_global_ui_state(
     tmux_bin: str, state: LoopState, ui_state: str
 ) -> None:
@@ -1030,6 +1108,8 @@ def _execute_tick(
 ) -> None:
     """Execute one keepalive check cycle across dynamically discovered panes."""
     tmux_bin = resolve_tmux_bin() if update_ui else ""
+    if update_ui:
+        _reconcile_global_ui_cache(tmux_bin, loop_state)
     if cfg.paused:
         if update_ui:
             _sync_global_ui_state(tmux_bin, loop_state, "paused")
@@ -1261,6 +1341,7 @@ def run_daemon(
     require_ssh_cmd: bool = True,
     state_dir: Path | None = None,
     use_lock: bool = True,
+    sync_ui: bool | None = None,
 ) -> int:
     """Run the keepalive control loop until interrupted or after one tick.
 
@@ -1270,6 +1351,8 @@ def run_daemon(
         require_ssh_cmd: Whether `pane_current_command` must equal `"ssh"`.
         state_dir: Optional directory for daemon lock and log files.
         use_lock: Whether to enforce singleton locking for continuous runs.
+        sync_ui: Whether to sync/clear global tmux `@keepalive_*` options.
+            Defaults to `is_default_control_path(control_path)` when not `--once`.
 
     Returns:
         Process exit code (`0` on clean exit, `2` if already running).
@@ -1338,6 +1421,11 @@ def run_daemon(
     paused_notice_logged = False
     next_check_at = 0.0
     tmux_bin = resolve_tmux_bin()
+    effective_sync_ui = (
+        is_default_control_path(control_path)
+        if sync_ui is None
+        else bool(sync_ui)
+    )
 
     try:
         while not stop_event.is_set():
@@ -1408,14 +1496,15 @@ def run_daemon(
                     require_ssh_cmd=require_ssh_cmd,
                     log_paused_tick=not paused_notice_logged,
                     now_mono=now_mono,
-                    update_ui=True,
+                    update_ui=effective_sync_ui,
                 )
                 if cfg.paused:
                     paused_notice_logged = True
 
             stop_event.wait(POLL_STEP_SEC)
     finally:
-        _clear_all_ui_states(tmux_bin, loop_state)
+        if effective_sync_ui:
+            _clear_all_ui_states(tmux_bin, loop_state)
         release_daemon_lock(lock_fd)
 
     print(f"[{format_ts()}] keepalive daemon exited", flush=True)

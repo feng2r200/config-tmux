@@ -355,6 +355,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         cfg2 = _cfg(paused_panes=())
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([p_paused, p_ok], "")),
             patch(
                 "tmux_keepalive_daemon.inspect_pane",
@@ -418,6 +422,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
             patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
+            patch(
                 "tmux_keepalive_daemon.list_all_panes",
                 return_value=([p_live_deselected, p_selected], ""),
             ),
@@ -452,6 +460,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         option_calls.clear()
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch(
                 "tmux_keepalive_daemon.list_all_panes",
                 return_value=([p_live_deselected, p_selected], ""),
@@ -497,6 +509,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         out = io.StringIO()
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([_pane("%2")], "")),
             redirect_stdout(out),
@@ -528,6 +544,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         option_calls.clear()
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([], "")),
             redirect_stdout(out),
@@ -551,6 +571,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         out = io.StringIO()
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([], "")),
             patch("tmux_keepalive_daemon._set_tmux_option", return_value=True),
             redirect_stdout(out),
@@ -563,6 +587,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         p1, p2 = _pane("%1", "deploy:1.0"), _pane("%2", "deploy:1.1")
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([p1, p2], "")),
             patch(
                 "tmux_keepalive_daemon.inspect_pane",
@@ -578,6 +606,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         z1, z2 = _pane("%1", "deploy:1.0", current_cmd="zsh"), _pane("%2", "deploy:1.1", current_cmd="zsh")
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([z1, z2], "")),
             patch(
                 "tmux_keepalive_daemon.inspect_pane",
@@ -592,6 +624,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         # 4. 0 ssh panes but ALL explicitly paused -> ("partial_paused", "2p")
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([z1, z2], "")),
             patch("tmux_keepalive_daemon._set_tmux_option", return_value=True),
             redirect_stdout(out),
@@ -604,6 +640,10 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
         # 5. all ssh healthy -> ("active", None)
         with (
             patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             patch("tmux_keepalive_daemon.list_all_panes", return_value=([p1, p2], "")),
             patch(
                 "tmux_keepalive_daemon.inspect_pane",
@@ -704,12 +744,17 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
                 return_value=_insp("disconnected", detail="cmd=zsh"),
             ),
             patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=None,
+            ),
             redirect_stdout(out),
         ):
             rc = tkd.run_daemon(
                 Path("/nonexistent/control.json"),
                 once=False,
                 state_dir=Path(tmp),
+                sync_ui=True,
             )
 
         self.assertEqual(rc, 0)
@@ -724,6 +769,187 @@ class ExecuteTickAndDaemonUiStateTests(unittest.TestCase):
                 ["tmux", "-gu", "@keepalive_health"],
                 ["tmux", "-gu", "@keepalive_detail"],
                 ["tmux", "-pu", "-t", "%7", "@keepalive_pane"],
+            ],
+        )
+
+    def test_non_default_control_path_skips_ui_sync_and_cleanup(self) -> None:
+        class _StopAfterOneTickEvent:
+            def __init__(self) -> None:
+                self._stopped = False
+
+            def is_set(self) -> bool:
+                return self._stopped
+
+            def set(self) -> None:
+                self._stopped = True
+
+            def wait(self, _timeout: float) -> bool:
+                self._stopped = True
+                return True
+
+        out = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.threading.Event", _StopAfterOneTickEvent),
+            patch("tmux_keepalive_daemon.signal.signal"),
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch("tmux_keepalive_daemon.load_control_config", return_value=_cfg()),
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([_pane("%7")], "")),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                return_value=_insp("disconnected", detail="cmd=zsh"),
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option") as mock_set,
+            patch("tmux_keepalive_daemon._unset_tmux_option") as mock_unset,
+            patch("tmux_keepalive_daemon._read_tmux_global_ui_snapshot") as mock_read,
+            redirect_stdout(out),
+        ):
+            rc = tkd.run_daemon(
+                Path("/tmp/custom_control_should_not_touch_ui.json"),
+                once=False,
+                use_lock=False,
+            )
+
+        self.assertEqual(rc, 0)
+        mock_set.assert_not_called()
+        mock_unset.assert_not_called()
+        mock_read.assert_not_called()
+
+    def test_read_tmux_global_ui_snapshot_parses_quoted_and_handles_errors(
+        self,
+    ) -> None:
+        sample = (
+            "@other_opt foo\n"
+            "@keepalive_state active\n"
+            "@keepalive_health disc\n"
+            '@keepalive_detail "1↓"'
+        )
+        with patch(
+            "tmux_keepalive_daemon.subprocess.run", return_value=_cp(stdout=sample)
+        ):
+            self.assertEqual(
+                tkd._read_tmux_global_ui_snapshot("tmux"),
+                ("active", "disc", "1↓"),
+            )
+
+        with patch(
+            "tmux_keepalive_daemon.subprocess.run",
+            return_value=_cp(stdout="@other_opt bar\n"),
+        ):
+            self.assertEqual(
+                tkd._read_tmux_global_ui_snapshot("tmux"),
+                (None, None, None),
+            )
+
+        with patch(
+            "tmux_keepalive_daemon.subprocess.run",
+            return_value=_cp(stderr="no server", returncode=1),
+        ):
+            self.assertIsNone(tkd._read_tmux_global_ui_snapshot("tmux"))
+
+        with patch(
+            "tmux_keepalive_daemon.subprocess.run",
+            side_effect=OSError("tmux missing"),
+        ):
+            self.assertIsNone(tkd._read_tmux_global_ui_snapshot("tmux"))
+
+    def test_execute_tick_self_heals_when_live_tmux_options_were_wiped(self) -> None:
+        # 1. Full external wipe while active (including tracked pane badge).
+        state = tkd.LoopState(
+            last_global_ui_state="active",
+            last_global_ui_health="disc",
+            last_global_ui_detail="1↓",
+            pane_ui_states={"%2": "disc"},
+        )
+        p_ok = _pane("%1", "deploy:1.0")
+        p_disc = _pane("%2", "deploy:1.1", current_cmd="zsh")
+        insp_map = {
+            "%1": _insp("idle_remote", screen_hash="h1"),
+            "%2": _insp("disconnected", detail="cmd=zsh", screen_hash="h2"),
+        }
+        option_calls: list[list[str]] = []
+
+        def fake_set(tmux_bin: str, args: list[str]) -> bool:
+            option_calls.append([tmux_bin, *args])
+            return True
+
+        out = io.StringIO()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=(None, None, None),
+            ),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([p_ok, p_disc], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                side_effect=lambda t, require_ssh_cmd=True: insp_map[t.pane_id],
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(_cfg(), state, True, True, 10.0, update_ui=True)
+
+        self.assertEqual(
+            option_calls,
+            [
+                ["tmux", "-g", "@keepalive_state", "active"],
+                ["tmux", "-p", "-t", "%2", "@keepalive_pane", "disc"],
+                ["tmux", "-g", "@keepalive_detail", "1↓"],
+                ["tmux", "-g", "@keepalive_health", "disc"],
+            ],
+        )
+
+        # 2. Partial drift (only @keepalive_health wiped).
+        option_calls.clear()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=("active", None, "1↓"),
+            ),
+            patch(
+                "tmux_keepalive_daemon.list_all_panes",
+                return_value=([p_ok, p_disc], ""),
+            ),
+            patch(
+                "tmux_keepalive_daemon.inspect_pane",
+                side_effect=lambda t, require_ssh_cmd=True: insp_map[t.pane_id],
+            ),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(_cfg(), state, True, True, 40.0, update_ui=True)
+
+        self.assertEqual(option_calls, [["tmux", "-g", "@keepalive_health", "disc"]])
+
+        # 3. Full external wipe while globally paused.
+        state_paused = tkd.LoopState(
+            last_global_ui_state="paused",
+            last_global_ui_health="paused",
+        )
+        option_calls.clear()
+        with (
+            patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
+            patch(
+                "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                return_value=(None, None, None),
+            ),
+            patch("tmux_keepalive_daemon.list_all_panes", return_value=([p_ok], "")),
+            patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
+            redirect_stdout(out),
+        ):
+            tkd._execute_tick(
+                _cfg(paused=True), state_paused, True, True, 50.0, update_ui=True
+            )
+
+        self.assertEqual(
+            option_calls,
+            [
+                ["tmux", "-g", "@keepalive_state", "paused"],
+                ["tmux", "-g", "@keepalive_health", "paused"],
             ],
         )
 

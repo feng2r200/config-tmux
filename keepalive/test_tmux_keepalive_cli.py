@@ -8,6 +8,7 @@ sys.dont_write_bytecode = True
 
 import io
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -201,10 +202,16 @@ class DaemonLockAndPauseSyncTests(unittest.TestCase):
                 patch("tmux_keepalive_daemon.signal.signal"),
                 patch("tmux_keepalive_daemon.resolve_tmux_bin", return_value="tmux"),
                 patch("tmux_keepalive_daemon.list_all_panes", return_value=([], "")),
+                patch(
+                    "tmux_keepalive_daemon._read_tmux_global_ui_snapshot",
+                    return_value=None,
+                ),
                 patch("tmux_keepalive_daemon._set_tmux_option", side_effect=fake_set),
                 redirect_stdout(io.StringIO()),
             ):
-                rc = ka.run_daemon(ctrl, once=False, state_dir=state_dir, use_lock=True)
+                rc = ka.run_daemon(
+                    ctrl, once=False, state_dir=state_dir, use_lock=True, sync_ui=True
+                )
 
             self.assertEqual(rc, 0)
             self.assertIn(["-g", "@keepalive_state", "active"], calls)
@@ -246,12 +253,15 @@ class LogPruningTests(unittest.TestCase):
 
 
 class EndToEndCliLifecycleTests(unittest.TestCase):
-    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run_cli(
+        self, *args: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-u", str(Path(_SCRIPT_DIR) / "tmux_keepalive.py"), *args],
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
 
     def _wait_for_log(self, log_path: Path, needle: str, timeout: float = 5.0) -> bool:
@@ -267,6 +277,12 @@ class EndToEndCliLifecycleTests(unittest.TestCase):
             root = Path(tmp)
             ctrl = root / "isolated_control.json"
             state_dir = root / "state"
+            tmux_tmpdir = root / "tmux_tmp"
+            tmux_tmpdir.mkdir(mode=0o700, exist_ok=True)
+            iso_env = os.environ.copy()
+            iso_env.pop("TMUX", None)
+            iso_env.pop("TMUX_PANE", None)
+            iso_env["TMUX_TMPDIR"] = str(tmux_tmpdir)
             iso_cfg = {
                 "paused": False,
                 "paused_sessions": [],
@@ -288,11 +304,11 @@ class EndToEndCliLifecycleTests(unittest.TestCase):
 
             try:
                 # Initially stopped
-                res = self._run_cli("is-active", *base_args, "-q")
+                res = self._run_cli("is-active", *base_args, "-q", env=iso_env)
                 self.assertEqual(res.returncode, 3)
 
                 # toggle (stopped -> active)
-                res = self._run_cli("toggle", *base_args, "--json")
+                res = self._run_cli("toggle", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 started = json.loads(res.stdout)
                 self.assertEqual(started["state"], "active")
@@ -300,7 +316,7 @@ class EndToEndCliLifecycleTests(unittest.TestCase):
                 pid1 = started["pids"][0]
 
                 # on while active (idempotent, same PID)
-                res = self._run_cli("on", *base_args, "--json")
+                res = self._run_cli("on", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 on_data = json.loads(res.stdout)
                 self.assertEqual(on_data["action"], "already_active")
@@ -321,34 +337,39 @@ class EndToEndCliLifecycleTests(unittest.TestCase):
                     text=True,
                     check=False,
                     timeout=5.0,
+                    env=iso_env,
                 )
                 self.assertEqual(dup.returncode, 2, dup.stdout + dup.stderr)
 
                 # pause
-                res = self._run_cli("pause", *base_args, "--json")
+                res = self._run_cli("pause", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-                self.assertEqual(self._run_cli("is-active", *base_args, "-q").returncode, 2)
+                self.assertEqual(
+                    self._run_cli("is-active", *base_args, "-q", env=iso_env).returncode, 2
+                )
                 self.assertTrue(self._wait_for_log(log_path, "PAUSED (all panes)"))
 
                 # toggle while paused -> resumes
-                res = self._run_cli("toggle", *base_args, "--json")
+                res = self._run_cli("toggle", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 resumed = json.loads(res.stdout)
                 self.assertEqual(resumed["state"], "active")
                 self.assertEqual(resumed["action"], "resumed")
-                self.assertEqual(self._run_cli("is-active", *base_args, "-q").returncode, 0)
+                self.assertEqual(
+                    self._run_cli("is-active", *base_args, "-q", env=iso_env).returncode, 0
+                )
                 self.assertTrue(self._wait_for_log(log_path, "RESUMED"))
 
                 # toggle target window twice
-                res = self._run_cli("toggle", "deploy:1", *base_args, "--json")
+                res = self._run_cli("toggle", "deploy:1", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 self.assertEqual(json.loads(ctrl.read_text(encoding="utf-8"))["paused_windows"], ["deploy:1"])
-                res = self._run_cli("toggle", "deploy:1", *base_args, "--json")
+                res = self._run_cli("toggle", "deploy:1", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 self.assertEqual(json.loads(ctrl.read_text(encoding="utf-8"))["paused_windows"], [])
 
                 # status --json structure
-                res = self._run_cli("status", *base_args, "--json")
+                res = self._run_cli("status", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 st = json.loads(res.stdout)
                 self.assertEqual(st["state"], "active")
@@ -357,17 +378,19 @@ class EndToEndCliLifecycleTests(unittest.TestCase):
                 self.assertIn("matched_panes", st)
 
                 # toggle while active -> stops cleanly
-                res = self._run_cli("toggle", *base_args, "--json")
+                res = self._run_cli("toggle", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 stopped = json.loads(res.stdout)
                 self.assertEqual(stopped["state"], "stopped")
                 self.assertEqual(stopped["stopped_pids"], [pid1])
-                self.assertEqual(self._run_cli("is-active", *base_args, "-q").returncode, 3)
+                self.assertEqual(
+                    self._run_cli("is-active", *base_args, "-q", env=iso_env).returncode, 3
+                )
                 owner_pid, _ = cli.probe_lock_owner(lock_path)
                 self.assertIsNone(owner_pid)
 
                 # off while stopped -> idempotent exit 0
-                res = self._run_cli("off", *base_args, "--json")
+                res = self._run_cli("off", *base_args, "--json", env=iso_env)
                 self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
                 self.assertEqual(json.loads(res.stdout)["action"], "already_stopped")
             finally:
