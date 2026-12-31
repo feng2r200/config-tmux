@@ -10,7 +10,7 @@ set -g default-terminal "tmux-256color"
 # 真彩色与终端能力（命名条目，重载幂等去重）
 set -su terminal-features
 set -s terminal-features[xterm]     "xterm-256color:RGB:usstyle:overline:hyperlinks:extkeys:sync"
-set -s terminal-features[alacritty] "alacritty*:RGB:usstyle:overline:hyperlinks:extkeys:sync"
+set -s terminal-features[alacritty] "alacritty*:RGB:usstyle:overline:hyperlinks:extkeys:sync:clipboard:ccolour:cstyle:focus:title"
 
 # 图片协议 / OSC 支持（chafa、OSC-52 剪贴板必须）
 set -gq allow-passthrough on
