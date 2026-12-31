@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 /sessions/local/
 /sessions/*.local.sh
+/keepalive/tmux_keepalive_control.json

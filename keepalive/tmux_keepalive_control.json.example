@@ -3,7 +3,9 @@
   "paused_sessions": [],
   "paused_windows": [],
   "paused_panes": [],
-  "sessions": ["deploy"],
+  "sessions": [
+    "deploy"
+  ],
   "windows": [],
   "panes": [],
   "check_interval_sec": 30,

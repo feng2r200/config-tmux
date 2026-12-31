@@ -99,7 +99,7 @@
 
 - `keepalive/tmux_keepalive.py`（建议软链到 `~/.local/bin/tmux-keepalive`）：命令行开关与状态管理工具（内置单例锁与日志大小上限清理，超过 2 MB 自动清空，不堆积历史日志）
 - `keepalive/tmux_keepalive_daemon.py`：守护脚本（运行时锁与日志默认位于 `$XDG_STATE_HOME/tmux/keepalive/daemon.{lock,log}`，未设置时为 `~/.local/state/tmux/keepalive/`）
-- `keepalive/tmux_keepalive_control.json`：热重载控制配置
+- `keepalive/tmux_keepalive_control.json`：热重载控制配置（本机运行时状态文件，已被 `.gitignore` 忽略；新环境可从 `keepalive/tmux_keepalive_control.json.example` 复制或交由 `tmux-keepalive` / 内置默认配置自动生成）
 
 机制：通过 `tmux list-panes -a` 按配置动态发现目标 pane（以不可变 `pane_id` 追踪，支持窗口/pane 动态增删与重排）；仅在前景命令为 `ssh`、处于远端空闲提示符且屏幕 SHA-256 在 `idle_threshold_sec` 内无变化时发送静默 `tmux send-keys C-e`，避免干扰正在输入或输出中的终端。守护进程支持排他 `flock` 单例保护，重复启动会以退出码 `2` 拒绝。
 
